@@ -89,6 +89,46 @@ When CI already failed, pass its log. `pkgclash` reads plain, `-v` and `-json` `
     2 packages fail with other packages running.
     74 test binary runs.
 
+### For a pull request comment
+
+`-markdown` prints the same report as a Markdown list, with each reproduce command in its own code block, so you can paste it into a pull request comment:
+
+    $ go run ./plugin/scripts -markdown -log examples/logs/clinic.json examples/clinic
+    **pkgclash**: `example.com/clinic`, 5 packages with tests (1 without)
+
+    Alone: 3 runs each. Failing packages from the log `examples/logs/clinic.json`
+
+    - **`billing` fails while `booking` runs**
+      - alone: passed 3 of 3 runs
+      - together: failed 5 of 5 runs
+      - failed tests: `TestCharge`
+      - failure:
+        ```
+        billing_test.go:22: start gateway stub: listen tcp 127.0.0.1:47613: bind: address already in use
+        ```
+      - hint: the failure says "address already in use", which usually means a fixed network port that both packages listen on
+      - reproduce (overlap depends on timing, so it may take a few tries):
+        ```sh
+        go -C examples/clinic test -count=1 -p 2 ./billing ./booking
+        ```
+    - **`reports` fails while `export` runs**
+      - alone: passed 3 of 3 runs
+      - together: failed 5 of 5 runs
+      - failed tests: `TestMonthly`
+      - failure:
+        ```
+        reports_test.go:15: mkdir ../export-work: file exists
+        ```
+      - hint: the failure says "file exists", which usually means a fixed file or directory path that both packages create
+      - reproduce (overlap depends on timing, so it may take a few tries):
+        ```sh
+        go -C examples/clinic test -count=1 -p 2 ./reports ./export
+        ```
+
+    2 packages fail with other packages running.
+
+    74 test binary runs.
+
 ### Healthy packages stay quiet
 
 `patients` uses `httptest.NewServer` and `t.TempDir()`, so it can run next to anything. Without `billing` and `reports`, nothing fails, and the report says what it covered instead of calling the module clean:
@@ -137,6 +177,7 @@ That one is real output from `hashicorp/serf` in a container with no syslog.
 - `-max N`: most failing packages to explain (default 10).
 - `-fail`: exit 1 when any package failed in any run.
 - `-json`: print the full report as JSON.
+- `-markdown`: print the report as a Markdown list, with the reproduce command in a code block, for a pull request comment. Not with `-json`.
 
 Exit codes: 0 when the run finished, 1 with `-fail` when a package failed, 2 when the input or a test run can't be trusted. `go run` turns every non-zero exit code into 1, so build the tool with `go build` if you need to tell them apart.
 

@@ -64,6 +64,7 @@ type Options struct {
 	Run        string
 	Fail       bool
 	JSON       bool
+	Markdown   bool
 	MaxVictims int
 	Stdin      io.Reader
 }
@@ -153,6 +154,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.Run, "run", "", "only run tests matching this regexp, in every package")
 	fs.BoolVar(&o.Fail, "fail", false, "exit 1 when any package failed in any run")
 	fs.BoolVar(&o.JSON, "json", false, "print the report as JSON")
+	fs.BoolVar(&o.Markdown, "markdown", false, "print the report as a Markdown list, for a pull request comment")
 	fs.IntVar(&o.MaxVictims, "max", 10, "most failing packages to explain")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: pkgclash [flags] [DIR]")
@@ -176,6 +178,10 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "pkgclash: -pkgs must name a pattern, -p must be at least 2, and -rounds, -tries, -repeat, -max and -timeout must be positive")
 		return 2
 	}
+	if o.JSON && o.Markdown {
+		fmt.Fprintln(stderr, "pkgclash: give -json or -markdown, not both")
+		return 2
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -193,6 +199,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		enc.Encode(rep)
+	} else if o.Markdown {
+		WriteMarkdown(stdout, rep)
 	} else {
 		WriteText(stdout, rep)
 	}
@@ -1263,28 +1271,201 @@ func WriteText(w io.Writer, rep *Report) {
 	if len(rep.Skipped) > 0 {
 		fmt.Fprintf(bw, "Not explained: %s\n", joinShort(rep, rep.Skipped))
 	}
+	for _, l := range summary(rep) {
+		fmt.Fprintln(bw, l)
+	}
+}
+
+// summary returns the closing lines of the report.
+func summary(rep *Report) []string {
 	clashes := 0
 	for _, f := range rep.Findings {
 		if f.Kind == KindClash {
 			clashes++
 		}
 	}
+	var lines []string
 	switch {
 	case len(rep.Findings) == 0 && rep.Source == "rounds":
-		fmt.Fprintf(bw, "No package failed in %s together.\n", plural(rep.Rounds, "round", "rounds"))
-		fmt.Fprintln(bw, "That covers only these rounds on this machine. A clash that needs other timing or load can still exist.")
+		lines = append(lines,
+			fmt.Sprintf("No package failed in %s together.", plural(rep.Rounds, "round", "rounds")),
+			"That covers only these rounds on this machine. A clash that needs other timing or load can still exist.")
 	case clashes == 0:
-		fmt.Fprintf(bw, "No clash was confirmed, but %s failed.\n", plural(len(rep.Findings), "package", "packages"))
+		lines = append(lines, fmt.Sprintf("No clash was confirmed, but %s failed.", plural(len(rep.Findings), "package", "packages")))
 	default:
-		fmt.Fprintf(bw, "%s with other packages running.\n", plural(clashes, "package fails", "packages fail"))
+		lines = append(lines, fmt.Sprintf("%s with other packages running.", plural(clashes, "package fails", "packages fail")))
 	}
-	fmt.Fprintf(bw, "%s.\n", plural(rep.BinaryRuns, "test binary run", "test binary runs"))
+	return append(lines, fmt.Sprintf("%s.", plural(rep.BinaryRuns, "test binary run", "test binary runs")))
 }
 
 func joinShort(rep *Report, l []string) string {
 	var out []string
 	for _, p := range l {
 		out = append(out, short(rep, p))
+	}
+	return strings.Join(out, ", ")
+}
+
+// ---------------------------------------------------------------------------
+// Markdown report
+
+// WriteMarkdown prints the same report as WriteText as a Markdown list, for
+// a pull request comment. Package names, test names and failure lines are
+// code, and each reproduce command is in its own code block.
+func WriteMarkdown(w io.Writer, rep *Report) {
+	bw := bufio.NewWriter(w)
+	defer bw.Flush()
+	name := rep.module
+	if name == "" {
+		name = rep.Dir
+	}
+	para := func(format string, args ...any) {
+		fmt.Fprintf(bw, format+"\n\n", args...)
+	}
+	head := fmt.Sprintf("**pkgclash**: %s, %s with tests", mdCode(name), plural(len(rep.Packages), "package", "packages"))
+	if len(rep.NoTests) > 0 {
+		head += fmt.Sprintf(" (%d without)", len(rep.NoTests))
+	}
+	para("%s", head)
+	if rep.Source == "rounds" {
+		para("Alone: %s each. Together: %s, up to %d at a time", plural(rep.Repeat, "run", "runs"), plural(rep.Rounds, "round", "rounds"), rep.Parallel)
+	} else {
+		source := rep.Source
+		if path, ok := strings.CutPrefix(source, "log "); ok && source != "log from standard input" {
+			source = "log " + mdCode(path)
+		}
+		para("Alone: %s each. Failing packages from the %s", plural(rep.Repeat, "run", "runs"), source)
+	}
+	for _, p := range rep.RanNothing {
+		para("Not checked: %s ran no tests (all skipped or filtered out)", mdCode(short(rep, p)))
+	}
+
+	item := func(format string, args ...any) {
+		fmt.Fprintf(bw, "  - "+format+"\n", args...)
+	}
+	for _, f := range rep.Findings {
+		switch f.Kind {
+		case KindNoRepro:
+			fmt.Fprintf(bw, "- **%s didn't fail again**\n", mdCode(short(rep, f.Package)))
+			item("alone: passed %d of %d runs", f.AlonePassed, f.AloneRuns)
+			if len(f.With) > 0 {
+				item("with %s: failed 0 of %d runs", mdJoin(rep, f.With), f.TogetherRuns)
+			} else {
+				item("with every other package at once: failed 0 of %d runs", f.TogetherRuns)
+			}
+			item("It may be flaky, need more load, or depend on something this machine doesn't have.")
+			continue
+		case KindPersistent:
+			fmt.Fprintf(bw, "- **%s now fails alone too**\n", mdCode(short(rep, f.Package)))
+			item("alone, before running with other packages: passed %d of %d runs", f.AlonePassed, f.AloneRuns)
+			item("alone, after: failed. A run left state behind (a file, a database row, a lock) that later runs see.")
+		default:
+			verb := "fails while these run"
+			if len(f.With) == 1 {
+				verb = "fails while " + mdCode(short(rep, f.With[0])) + " runs"
+			}
+			fmt.Fprintf(bw, "- **%s %s**\n", mdCode(short(rep, f.Package)), verb)
+			if len(f.With) > 1 {
+				item("needs all of: %s", mdJoin(rep, f.With))
+			}
+			item("alone: passed %d of %d runs", f.AlonePassed, f.AloneRuns)
+			item("together: failed %d of %d runs", f.TogetherFails, f.TogetherRuns)
+			if len(f.AlsoFailed) > 0 {
+				item("%s also failed in those runs", mdJoin(rep, f.AlsoFailed))
+			}
+		}
+		if len(f.FailedTests) > 0 {
+			var tests []string
+			for _, t := range clipList(f.FailedTests, 5) {
+				if strings.HasPrefix(t, "and ") && strings.HasSuffix(t, " more") {
+					tests = append(tests, t)
+				} else {
+					tests = append(tests, mdCode(t))
+				}
+			}
+			item("failed tests: %s", strings.Join(tests, ", "))
+		}
+		if len(f.Detail) > 0 {
+			item("failure:")
+			mdBlock(bw, "", f.Detail)
+		}
+		if f.Hint != "" {
+			item("hint: %s", f.Hint)
+		}
+		if f.Reproduce != "" {
+			item("reproduce (overlap depends on timing, so it may take a few tries):")
+			mdBlock(bw, "sh", []string{f.Reproduce})
+		}
+	}
+	if len(rep.Findings) > 0 {
+		fmt.Fprintln(bw)
+	}
+
+	if rep.Stopped != "" {
+		para("Stopped: %s. Find and remove that state, then run pkgclash again.", mdEscape(rep.Stopped))
+	}
+	if len(rep.Skipped) > 0 {
+		para("Not explained: %s", mdJoin(rep, rep.Skipped))
+	}
+	lines := summary(rep)
+	for i, l := range lines {
+		fmt.Fprintln(bw, l)
+		if i < len(lines)-1 {
+			fmt.Fprintln(bw)
+		}
+	}
+}
+
+// mdBlock writes lines as a fenced code block inside a nested list item,
+// with a fence longer than any run of backticks in them.
+func mdBlock(w io.Writer, lang string, lines []string) {
+	fence := strings.Repeat("`", max(3, longestBackticks(strings.Join(lines, "\n"))+1))
+	fmt.Fprintf(w, "    %s%s\n", fence, lang)
+	for _, l := range lines {
+		fmt.Fprintf(w, "    %s\n", l)
+	}
+	fmt.Fprintf(w, "    %s\n", fence)
+}
+
+// mdCode returns s as an inline code span.
+func mdCode(s string) string {
+	n := longestBackticks(s)
+	if n == 0 {
+		return "`" + s + "`"
+	}
+	ticks := strings.Repeat("`", n+1)
+	return ticks + " " + s + " " + ticks
+}
+
+func longestBackticks(s string) int {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return longest
+}
+
+// mdEscape escapes the characters that would start Markdown formatting.
+func mdEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune("\\`*_[]<>#|", r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func mdJoin(rep *Report, l []string) string {
+	var out []string
+	for _, p := range l {
+		out = append(out, mdCode(short(rep, p)))
 	}
 	return strings.Join(out, ", ")
 }

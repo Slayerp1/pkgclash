@@ -191,6 +191,49 @@ func TestJSONReport(t *testing.T) {
 	}
 }
 
+// -markdown prints the same report as a Markdown list, with the reproduce
+// command in its own code block, ready to paste into a pull request comment.
+func TestMarkdownReport(t *testing.T) {
+	dir := module(t, portClash())
+	code, out, errOut := pkgclash(t, nil, args("-markdown", dir)...)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+	for _, want := range []string{
+		"**pkgclash**: `example.com/m`, 3 packages with tests (1 without)",
+		"- **`late` fails while `holder` runs**\n",
+		"  - alone: passed 1 of 1 runs\n",
+		"  - failed tests: `TestBind`\n",
+		"address already in use",
+		"  - hint: the failure says \"address already in use\"",
+		"1 package fails with other packages running.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	lines := strings.Split(out, "\n")
+	found := false
+	for i, l := range lines {
+		if !strings.HasSuffix(l, "test -count=1 -p 2 ./late ./holder") {
+			continue
+		}
+		found = true
+		if !strings.HasPrefix(l, "    go ") || i < 1 || i+1 >= len(lines) || lines[i-1] != "    ```sh" || lines[i+1] != "    ```" {
+			t.Errorf("reproduce command is not alone in a code block:\n%s", out)
+		}
+	}
+	if !found {
+		t.Errorf("no reproduce command in\n%s", out)
+	}
+	if strings.Contains(out, "calm` fails") || strings.Contains(out, "holder` fails") {
+		t.Errorf("blamed the wrong package:\n%s", out)
+	}
+	if code, _, _ := pkgclash(t, nil, args("-markdown", "-fail", dir)...); code != 1 {
+		t.Errorf("-markdown -fail: exit %d, want 1", code)
+	}
+}
+
 // From a real failing log, only the failing package is explained.
 func TestFromRealLog(t *testing.T) {
 	dir := module(t, portClash())
@@ -475,6 +518,8 @@ func TestBadArguments(t *testing.T) {
 		{"-nope"},
 		{"tests/testdata/no-such-dir"},
 		{"-pkgs", "./nothing/...", "examples/clinic"},
+		{"-json", "-markdown", "examples/clinic"},
+		{"-markdown", "-log", "tests/testdata/logs/build-failed.txt", "examples/clinic"},
 	} {
 		code, out, _ := pkgclash(t, nil, a...)
 		if code != 2 || out != "" {

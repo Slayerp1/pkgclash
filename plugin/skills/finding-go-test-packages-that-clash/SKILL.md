@@ -21,6 +21,7 @@ Pass the module directory. For big modules, narrow with `-pkgs "./internal/... .
     go run "${CLAUDE_PLUGIN_ROOT}/scripts/pkgclash.go" [-log FILE] [-pkgs "PATTERNS"] [-p N] ./path/to/module
 
 - `-json` gives the full report for further work.
+- `-markdown` gives the same report as a Markdown list, with the reproduce command in a code block, for a pull request comment.
 - Exit code 2 means the log or the module can't be trusted: a failed build, a cut-off or foreign log, a package that fails or hangs alone, or a test binary whose exit code disagrees with its output. Report the message. Never present a run that ended with exit code 2 as "no clash".
 
 ## Explain each result

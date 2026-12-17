@@ -9,7 +9,7 @@
 3. **Baseline.** Each binary runs alone `-repeat` times in its package directory with `-test.v`, `-test.count=1`, `-test.paniconexit0` and `-test.timeout`. `ParseRun` refuses a run whose exit code and output disagree: exit 0 with a failed test, or exit 0 without `PASS`. Any failure alone exits 2. Packages that ran no test are set aside; fewer than two left exits 2.
 4. **Find failing packages.** Either the failed packages in the log, or rounds: all packages start in a shuffled order (seeded by the round number), at most `-p` at once, like `go test -p`. Every package that failed in a round is explained.
 5. **Explain.** `explain` starts the failing package together with every other package at once, up to `-tries` times. If it never fails, the result is "didn't fail again". Then it checks the package alone once: if it fails now, a run left state behind and the whole check stops. Otherwise it halves the other packages, keeping a half that still makes it fail, down to one. If neither half is enough, it drops one package at a time. The final set runs `-tries` more times to count failures, and the package runs alone once more.
-6. **Report.** Text or JSON, with failed tests, failure lines from the failing tests (their own `_test.go` lines first), a hint for well-known messages, and a `go -C DIR test -count=1 -p N` command.
+6. **Report.** Text, Markdown (`-markdown`, for pull request comments) or JSON, with failed tests, failure lines from the failing tests (their own `_test.go` lines first), a hint for well-known messages, and a `go -C DIR test -count=1 -p N` command.
 
 ## Why the checks are strict
 

@@ -225,3 +225,74 @@ func TestReproduce(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// The Markdown report has the same lines as the text report, as a list. Code
+// spans and blocks stay intact when the failure itself has backticks.
+func TestWriteMarkdown(t *testing.T) {
+	rep := &Report{
+		Dir: "m", module: "example.com/m", Source: "rounds", Rounds: 2, Parallel: 4, Repeat: 3, Tries: 5,
+		Packages:   []string{"example.com/m/a", "example.com/m/b", "example.com/m/d", "example.com/m/e"},
+		NoTests:    []string{"example.com/m/plain"},
+		RanNothing: []string{"example.com/m/c"},
+		Findings: []Finding{{
+			Package: "example.com/m/a", Kind: KindClash, With: []string{"example.com/m/b"},
+			AloneRuns: 3, AlonePassed: 3, TogetherRuns: 5, TogetherFails: 4,
+			AlsoFailed: []string{"example.com/m/d"}, FailedTests: []string{"TestA"},
+			Detail: []string{"a_test.go:9: got ```x```", "a_test.go:10: listen tcp: address already in use"},
+			Hint:   hint([]string{"address already in use"}), Reproduce: "go test -count=1 -p 2 ./a ./b",
+		}, {
+			Package: "example.com/m/e", Kind: KindNoRepro, AloneRuns: 3, AlonePassed: 3, TogetherRuns: 5,
+		}},
+		Skipped:    []string{"example.com/m/d"},
+		BinaryRuns: 42,
+	}
+	var b strings.Builder
+	WriteMarkdown(&b, rep)
+	want := "**pkgclash**: `example.com/m`, 4 packages with tests (1 without)\n" +
+		"\n" +
+		"Alone: 3 runs each. Together: 2 rounds, up to 4 at a time\n" +
+		"\n" +
+		"Not checked: `c` ran no tests (all skipped or filtered out)\n" +
+		"\n" +
+		"- **`a` fails while `b` runs**\n" +
+		"  - alone: passed 3 of 3 runs\n" +
+		"  - together: failed 4 of 5 runs\n" +
+		"  - `d` also failed in those runs\n" +
+		"  - failed tests: `TestA`\n" +
+		"  - failure:\n" +
+		"    ````\n" +
+		"    a_test.go:9: got ```x```\n" +
+		"    a_test.go:10: listen tcp: address already in use\n" +
+		"    ````\n" +
+		"  - hint: the failure says \"address already in use\", which usually means a fixed network port that both packages listen on\n" +
+		"  - reproduce (overlap depends on timing, so it may take a few tries):\n" +
+		"    ```sh\n" +
+		"    go test -count=1 -p 2 ./a ./b\n" +
+		"    ```\n" +
+		"- **`e` didn't fail again**\n" +
+		"  - alone: passed 3 of 3 runs\n" +
+		"  - with every other package at once: failed 0 of 5 runs\n" +
+		"  - It may be flaky, need more load, or depend on something this machine doesn't have.\n" +
+		"\n" +
+		"Not explained: `d`\n" +
+		"\n" +
+		"1 package fails with other packages running.\n" +
+		"\n" +
+		"42 test binary runs.\n"
+	if got := b.String(); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestMarkdownCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"billing":   "`billing`",
+		"a`b":       "`` a`b ``",
+		"``x":       "``` ``x ```",
+		"my_pkg/v2": "`my_pkg/v2`",
+	} {
+		if got := mdCode(in); got != want {
+			t.Errorf("mdCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
